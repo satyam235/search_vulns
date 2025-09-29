@@ -1,0 +1,1 @@
+"""MITRE CVE module package."""

@@ -1,3 +1,4 @@
+import logging
 import re
 from threading import Lock
 
@@ -9,8 +10,12 @@ from modules.linux_distro_backpatches.debian.build import (
 )
 from modules.linux_distro_backpatches.utils import get_clean_version
 
+LOGGER = logging.getLogger(__name__)
+
 CODENAME_RELEASE_NUMBER_MAP = {}
 RELEASE_NUMBER_CODENAME_MAP = {}
+DEBIAN_DATA_INITIALIZED = False
+DEBIAN_DATA_AVAILABLE = True
 DEBIAN_QUERY_MATCH_RE = re.compile(r"[\(\[\s]?debian[\)\]\s]?|deb\d+u\d+")
 DEBIAN_SHORT_RELEASE_NUMBER_RE = re.compile(r"deb(\d+)u\d+")
 DEBIAN_VERSION_RE = re.compile(
@@ -27,20 +32,41 @@ INIT_LOCK = Lock()
 
 
 def init(vulndb_cursor):
+    global DEBIAN_DATA_INITIALIZED, DEBIAN_DATA_AVAILABLE
+
     INIT_LOCK.acquire()
-    if not CODENAME_RELEASE_NUMBER_MAP:
-        vulndb_cursor.execute("SELECT version, codename FROM debian_codename_version_mapping;")
-        release_infos = vulndb_cursor.fetchall()
+    try:
+        if DEBIAN_DATA_INITIALIZED:
+            return
+
+        try:
+            vulndb_cursor.execute(
+                "SELECT version, codename FROM debian_codename_version_mapping;"
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            LOGGER.debug(
+                "Debian backpatch support disabled due to missing tables: %s", exc
+            )
+            DEBIAN_DATA_AVAILABLE = False
+            return
+
+        release_infos = vulndb_cursor.fetchall() or []
         for version, codename in release_infos:
             CODENAME_RELEASE_NUMBER_MAP[codename] = version
             RELEASE_NUMBER_CODENAME_MAP[version] = codename
-    INIT_LOCK.release()
+        DEBIAN_DATA_AVAILABLE = True
+    finally:
+        DEBIAN_DATA_INITIALIZED = True
+        INIT_LOCK.release()
 
 
 def preprocess_query(query, product_ids, vuln_db_cursor, product_db_cursor, config):
 
     # setup Debian codes names and release numbers
     init(vuln_db_cursor)
+
+    if not DEBIAN_DATA_AVAILABLE:
+        return None, {}
 
     query_lower = query.lower()
     query_no_debian = None

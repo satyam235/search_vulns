@@ -1,0 +1,77 @@
+name: Database Updates
+
+on:
+  workflow_dispatch:
+    inputs:
+      update_mode:
+        description: "Select update mode to run"
+        required: false
+        default: update
+        type: choice
+        options:
+          - update
+          - full
+      include_artifacts:
+        description: "When in full mode, append --include-artifacts to capture the artifact list"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  run-update:
+    name: run-${{ github.event.inputs.update_mode || 'update' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      PYTHONUNBUFFERED: "1"
+      UPDATE_MODE: ${{ github.event.inputs.update_mode || 'update' }}
+      INCLUDE_ARTIFACTS: ${{ github.event.inputs.include_artifacts || 'false' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run database update
+        id: run-update
+        shell: bash
+        run: |
+          set -euxo pipefail
+          EXTRA_ARGS=()
+          if [[ "${UPDATE_MODE}" == "full" && "${INCLUDE_ARTIFACTS}" == "true" ]]; then
+            EXTRA_ARGS+=(--include-artifacts)
+          fi
+          python scripts/run_database_update.py --mode "${UPDATE_MODE}" "${EXTRA_ARGS[@]}"
+
+      - name: Run verification tests
+        run: |
+          python -m pytest tests/test_mitre_module.py tests/test_vuln_id_search.py
+
+      - name: Upload updated databases
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: search-vulns-databases-${{ env.UPDATE_MODE }}
+          path: |
+            resources/vulndb.db3
+            resources/productdb.db3
+            modules/mitre/resources/cvelistV5-main.zip
+          if-no-files-found: warn
+
+      - name: Upload update logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: search-vulns-update-logs-${{ env.UPDATE_MODE }}
+          path: update_logs/
+          if-no-files-found: ignore

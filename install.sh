@@ -54,11 +54,11 @@ create_local_databases() {
     fi
 }
 
-# Run install steps
-install_linux_packages
+# # Run install steps
+# install_linux_packages
 
-git submodule init
-git submodule update
+# git submodule init
+# git submodule update
 
 run_module_installs
 

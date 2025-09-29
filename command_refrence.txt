@@ -1,0 +1,8 @@
+Build Command :
+
+docker build -t secops_vulnerability_search_update:latest .
+
+
+Run Command :
+
+docker run -p 127.0.0.1:5000:5000 -dit secops_vulnerability_search_update:latest

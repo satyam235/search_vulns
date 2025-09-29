@@ -1,0 +1,43 @@
+{
+    "DATABASE_CONNECTION": {
+        "TYPE": "sqlite"
+    },
+    "VULN_DATABASE": {
+        "NAME": "resources/vulndb.db3"
+    },
+    "PRODUCT_DATABASE": {
+        "NAME": "resources/productdb.db3"
+    },
+    "RECAPTCHA_AND_API": {
+        "ENABLED": false,
+        "SITE_KEY_V3": "<YOUR_SITE_KEY_V3>",
+        "SECRET_KEY_V3": "<YOUR_SECRET_KEY_V3>",
+        "SITE_KEY_V2": "<YOUR_SITE_KEY_V2>",
+        "SECRET_KEY_V2": "<YOUR_SECRET_KEY_V2>",
+        "API_REQUESTS_RATE_LIMIT_WINDOW": 300,
+        "API_REQUESTS_RATE_LIMIT_COUNT": 60,
+        "DATABASE_NAME": "resources/search_vulns_api.db3"
+    },
+    "MODULES": {
+        "cpe_search.search_vulns_cpe_search": {
+            "NVD_API_KEY": "",
+            "CPE_SEARCH_COUNT": 10,
+            "CPE_SEARCH_THRESHOLD": 0.72
+        },
+        "mitre.search_vulns_mitre": {
+            "API_BASE_URL": "https://cveawg.mitre.org/api/cves",
+            "CVELIST_ZIP_URL": "https://github.com/CVEProject/cvelistV5/archive/refs/heads/main.zip",
+            "PAGE_SIZE": 2000,
+            "REQUESTS_PER_MINUTE": 25,
+            "API_KEY": "",
+            "START_YEAR": 1999,
+            "BATCH_SAVE_SIZE": 1000
+        }
+    },
+    "FULL_UPDATE_MODULES": [
+        "mitre.search_vulns_mitre"
+    ],
+    "MODULES_DATA_PREFERENCE": [
+        "mitre.search_vulns_mitre"
+    ]
+}

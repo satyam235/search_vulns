@@ -27,9 +27,9 @@ def get_detailed_vulns(vulns, vuln_db_cursor):
         query = "SELECT description, published, last_modified, cvss_version, base_score, vector, cisa_known_exploited FROM nvd WHERE cve_id = ?"
         vuln_db_cursor.execute(query, (vuln_id,))
         queried_info = vuln_db_cursor.fetchone()
+        href = f"https://nvd.nist.gov/vuln/detail/{vuln_id}"
         if queried_info:
             descr, publ, last_mod, cvss_ver, score, vector, cisa_known_exploited = queried_info
-            href = "https://nvd.nist.gov/vuln/detail/" + vuln_id
         else:
             publ, last_mod, cvss_ver, vector, cisa_known_exploited = "", "", "", "", False
             score, descr = "-1.0", "NOT FOUND"

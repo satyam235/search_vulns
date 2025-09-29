@@ -4,6 +4,7 @@ Search for known vulnerabilities in software using software titles or a CPE 2.3 
 ## About
 *search_vulns* can be used to search for known vulnerabilities in software. To achieve this, the tool utilizes a locally built vulnerability database, currently containing:
 
+* CVE records from the [MITRE CVE List (cvelistV5)](https://github.com/CVEProject/cvelistV5)
 * CVE information from the [National Vulnerability Database (NVD)](https://nvd.nist.gov/)
 * Enhanced NVD information from [VulnCheck NVD++](https://vulncheck.com/nvd2)
 * Exploit information from the [Exploit-DB (EDB)](https://www.exploit-db.com/)
@@ -12,6 +13,8 @@ Search for known vulnerabilities in software using software titles or a CPE 2.3 
 * Software currency information from [endoflife.date](https://github.com/endoflife-date/endoflife.date)
 
 Since search_vulns is designed in a modular fashion, new data sources and extensions can be integrated easily.
+
+Out of the box, vulnerability lookups consult MITRE data first, then fall back to NVD and finally VulnCheck NVD++. This ordering surfaces freshly published MITRE content without extra configuration while still enriching the results with NVD and VulnCheck metadata when available.
 
 Using the *search_vulns* tool, this local information can be queried, either by providing software titles like 'Apache 2.4.39' or by providing a CPE 2.3 string like ``cpe:2.3:a:sudo_project:sudo:1.8.2:*:*:*:*:*:*:*``. You can also search for vulnerabilities like ``CVE-2023-1234`` or ``GHSA-xx68-jfcg-xmmf`` directly by using a comma-separated list of IDs.
 
@@ -50,6 +53,27 @@ or with an exposed port for the web server:
 docker run -p 127.0.0.1:5000:5000 -it search_vulns bash
 ```
 Note that here you have to update the host and port accordingly in the ``app.run`` call in [``web_server.py``](https://github.com/ra1nb0rn/search_vulns/blob/master/web_server.py).
+
+
+## Automated database updates
+`scripts/run_database_update.py` provides a single entry point for triggering either the incremental update (`-u`) or the full rebuild (`--full-update`) flow. The default configuration already includes the MITRE module, so no additional flags or config files are required to ingest MITRE data.
+
+### Local usage
+```bash
+# Inspect what would run (no network traffic)
+python scripts/run_database_update.py --dry-run
+
+# Fetch the latest release databases and rerun every module, including MITRE
+python scripts/run_database_update.py --mode update
+
+# Perform a full rebuild and request the artifact list from search_vulns.py
+python scripts/run_database_update.py --mode full --include-artifacts
+```
+
+Any extra CLI flags supported by `search_vulns.py` can be appended after a `--` separator, for example `python scripts/run_database_update.py --mode full -- --config config_mariadb.json`.
+
+### GitHub Actions workflow
+The repository includes a `Database Updates` workflow that mirrors the commands above and is safe to run without extra configuration. Launch it from the **Actions** tab using the *Run workflow* button. You can choose between the `update` and `full` modes and decide whether to capture the artifact list (available in full mode only). The workflow uploads the refreshed `resources/productdb.db3`, `resources/vulndb.db3`, the MITRE source archive, and the module logs as workflow artifacts so that they can be downloaded after the run completes.
 
 
 ## Usage

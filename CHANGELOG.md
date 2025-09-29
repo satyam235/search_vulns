@@ -1,6 +1,15 @@
 # Changelog
 This file keeps track of all notable changes between the different versions of search_vulns.
 
+## Unreleased
+### Added
+- Integrated MITRE CVE List (cvelistV5) as a first-class module, including data ingestion, CPE matching, and search results.
+- Added a unified update runner script and GitHub Actions workflow so MITRE-inclusive updates can run locally or in CI without extra configuration.
+
+### Changed
+- Default vulnerability resolution now queries MITRE data before NVD and VulnCheck, surfacing newly published CVEs without extra configuration.
+
+
 ## v0.7.3 - 2025-09-17
 ### Added
 - Added new module to explicitly include information about Metasploit exploits.

@@ -27,11 +27,20 @@
         "nvd.search_vulns_nvd": {
             "NVD_API_KEY": ""
         },
+        "mitre.search_vulns_mitre": {
+            "API_BASE_URL": "https://cveawg.mitre.org/api/cves",
+            "PAGE_SIZE": 2000,
+            "REQUESTS_PER_MINUTE": 25,
+            "API_KEY": "",
+            "START_YEAR": 1999,
+            "BATCH_SAVE_SIZE": 1000
+        },
         "vulncheck.search_vulns_nvdpp": {
             "VULNCHECK_API_KEY": ""
         }
     },
     "MODULES_DATA_PREFERENCE": [
+        "mitre.search_vulns_mitre",
         "nvd.search_vulns_nvd",
         "vulncheck.search_vulns_nvdpp"
     ]

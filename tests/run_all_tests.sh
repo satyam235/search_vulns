@@ -53,5 +53,9 @@ echo '[+] Running test_debian_backpatches.py'
 python3 "${SCRIPT_DIR}/test_debian_backpatches.py"
 EXIT_10=$?
 
+echo '[+] Running test_mitre_module.py'
+python3 "${SCRIPT_DIR}/test_mitre_module.py"
+EXIT_11=$?
+
 # https://stackoverflow.com/a/16358989
-! (( $EXIT_1 || $EXIT_2 || $EXIT_3 || $EXIT_4 || $EXIT_7 || $EXIT_8 || $EXIT_9 || $EXIT_10 ))
+! (( $EXIT_1 || $EXIT_2 || $EXIT_3 || $EXIT_4 || $EXIT_7 || $EXIT_8 || $EXIT_9 || $EXIT_10 || $EXIT_11 ))

@@ -218,6 +218,10 @@ def get_modules():
                         module = importlib.util.module_from_spec(spec)
                         spec.loader.exec_module(module)
                         MODULES[module_id] = module
+        whitelist = os.environ.get("SEARCH_VULNS_MODULE_WHITELIST")
+        if whitelist:
+            allowed = {mid.strip() for mid in whitelist.split(",") if mid.strip()}
+            MODULES = {mid: module for mid, module in MODULES.items() if mid in allowed}
         LOAD_MODULES_MUTEX.release()
 
     return MODULES
@@ -236,7 +240,17 @@ def _search_vulns(
 
     all_module_vulns = {}
     search_vulns_modules = get_modules()
-    for mid, module in search_vulns_modules.items():
+    preferred = config.get("MODULES_DATA_PREFERENCE", []) if config else []
+    ordered_module_ids = []
+    for mid in preferred:
+        if mid in search_vulns_modules and mid not in ordered_module_ids:
+            ordered_module_ids.append(mid)
+    for mid in search_vulns_modules:
+        if mid not in ordered_module_ids:
+            ordered_module_ids.append(mid)
+
+    for mid in ordered_module_ids:
+        module = search_vulns_modules[mid]
         if hasattr(module, "search_vulns") and callable(module.search_vulns):
             m_config = config["MODULES"].get(mid, {})
             module_vulns = module.search_vulns(

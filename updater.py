@@ -1,6 +1,7 @@
 import logging
 import os
 import shlex
+import shutil
 import subprocess
 import time
 import traceback
@@ -30,6 +31,17 @@ LOG_LEVEL = logging.DEBUG
 MAX_PROCESS_COUNT = os.cpu_count()
 
 
+def _module_enabled(module_config: dict, mode: str) -> bool:
+    """Return whether a module is enabled for the given update mode."""
+
+    mode_key = f"{mode.upper()}_ENABLED"
+    if mode_key in module_config:
+        return bool(module_config[mode_key])
+    if "ENABLED" in module_config:
+        return bool(module_config["ENABLED"])
+    return True
+
+
 def _setup_new_shared_databases(config):
     """Set up the shared databases and init temporary renaming of databases"""
 
@@ -46,6 +58,11 @@ def _setup_new_shared_databases(config):
         temp_productdb_name = orig_productdb_name + ".update"
         if os.path.isfile(temp_productdb_name):
             os.remove(temp_productdb_name)
+        os.makedirs(os.path.dirname(temp_productdb_name), exist_ok=True)
+        if os.path.isfile(orig_productdb_name):
+            shutil.copyfile(orig_productdb_name, temp_productdb_name)
+        else:
+            open(temp_productdb_name, "a").close()
     else:
         temp_productdb_name = orig_productdb_name + "_update"
     config["PRODUCT_DATABASE"]["NAME"] = temp_productdb_name
@@ -54,6 +71,11 @@ def _setup_new_shared_databases(config):
         temp_vulndb_name = orig_vulndb_name + ".update"
         if os.path.isfile(temp_vulndb_name):
             os.remove(temp_vulndb_name)
+        os.makedirs(os.path.dirname(temp_vulndb_name), exist_ok=True)
+        if os.path.isfile(orig_vulndb_name):
+            shutil.copyfile(orig_vulndb_name, temp_vulndb_name)
+        else:
+            open(temp_vulndb_name, "a").close()
     else:
         temp_vulndb_name = orig_vulndb_name + "_update"
     config["VULN_DATABASE"]["NAME"] = temp_vulndb_name
@@ -255,6 +277,9 @@ def update(config):
         module = modules[mid]
         if hasattr(module, "update") and callable(module.update):
             module_config = config["MODULES"].get(mid, {})
+            if not _module_enabled(module_config, "update"):
+                print(f"[ ] Module skipped (disabled for update): {mid}")
+                continue
             try:
                 m_results = module.update(
                     config["PRODUCT_DATABASE"],
@@ -346,10 +371,27 @@ def _run_full_update_modules(config):
     artifacts = []
     os.makedirs(UPDATE_LOGS_DIR, exist_ok=True)
     modules = get_modules()
+
+    allowed_sequence = config.get("FULL_UPDATE_MODULES", []) or None
+    allowed_set = set(allowed_sequence) if allowed_sequence else None
+    if allowed_sequence:
+        candidate_modules = [mid for mid in allowed_sequence if mid in modules]
+        missing_modules = [mid for mid in allowed_sequence if mid not in modules]
+        for missing in missing_modules:
+            print(f"[!] Config requested missing module for full update: {missing}")
+    else:
+        candidate_modules = sorted(modules)
+
     remaining_update_modules = []
-    for mid in sorted(modules):
+    for mid in candidate_modules:
+        if allowed_set and mid not in allowed_set:
+            continue
         module = modules[mid]
         if hasattr(module, "full_update") and callable(module.full_update):
+            module_config = config["MODULES"].get(mid, {})
+            if not _module_enabled(module_config, "full_update"):
+                print(f"[ ] Module skipped (disabled for full update): {mid}")
+                continue
             remaining_update_modules.append(mid)
     finished_update_modules = []
     process_manager = Manager()
