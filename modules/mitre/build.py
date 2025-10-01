@@ -6,10 +6,11 @@ import io
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
 import zipfile
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple, Set
 
 from modules.utils import SQLITE_TIMEOUT, get_database_connection
 
@@ -28,6 +29,30 @@ DEFAULT_CVELIST_ZIP_URL = (
 DOWNLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 LOGGER = logging.getLogger(__name__)
+
+PRODUCTS_TABLE = "mitre_products"
+PRODUCT_AFFECTS_TABLE = "mitre_product_affects"
+MITRE_PRODUCT_VULN_TABLE = "mitre_product_vuln"
+
+_NORMALIZE_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _normalize_text(value: str) -> str:
+    if not value:
+        return ""
+    normalized = _NORMALIZE_RE.sub(" ", value.lower())
+    return " ".join(normalized.split())
+
+
+def _make_product_slug(vendor: str, product: str) -> str:
+    vendor = (vendor or "").strip().lower()
+    product = (product or "").strip().lower()
+    base = f"{vendor}::{product}"
+    slug = _NORMALIZE_RE.sub("-", base)
+    if slug.strip("-"):
+        return slug.strip("-")
+    fallback = vendor or product or "mitre"
+    return _NORMALIZE_RE.sub("-", fallback).strip("-") or "mitre"
 
 
 def install(silent: bool = False) -> None:  # noqa: D401
@@ -56,14 +81,23 @@ def full_update(
 ) -> Tuple[bool, List[str]]:
     """Download CVE List v5, ingest MITRE CVE records, and populate the vuln DB."""
 
-    del productdb_config  # not used for now, but kept for future extensions
-
     try:
         os.makedirs(RESOURCES_DIR, exist_ok=True)
 
         zip_url = module_config.get("CVELIST_ZIP_URL", DEFAULT_CVELIST_ZIP_URL)
         batch_size = int(module_config.get("BATCH_SAVE_SIZE", 1000))
         start_year = int(module_config.get("START_YEAR", 0) or 0)
+
+        product_conn = None
+        product_cursor = None
+        if productdb_config:
+            product_conn = get_database_connection(
+                productdb_config, sqlite_timeout=SQLITE_TIMEOUT
+            )
+            product_cursor = product_conn.cursor()
+            _initialize_product_database(product_cursor)
+            _clear_product_database(product_cursor)
+            product_conn.commit()
 
         if not _download_cvelist_zip(zip_url, CVELIST_ZIP_PATH, stop_update):
             return False, []
@@ -77,11 +111,15 @@ def full_update(
             batch_size=batch_size,
             start_year=start_year,
             stop_update=stop_update,
+            product_cursor=product_cursor,
         )
 
         if stop_update.is_set():
             LOGGER.warning("MITRE update aborted mid-ingestion.")
             return False, []
+
+        if product_conn:
+            product_conn.commit()
 
         LOGGER.info("MITRE ingestion completed: %d CVE records processed", processed)
         return True, [CVELIST_ZIP_PATH]
@@ -89,6 +127,11 @@ def full_update(
     except Exception:  # pragma: no cover - defensive logging
         LOGGER.exception("MITRE full update failed")
         return False, []
+    finally:
+        if product_cursor:
+            product_cursor.close()
+        if product_conn:
+            product_conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +183,7 @@ def _ingest_zip_into_database(
     batch_size: int,
     start_year: int,
     stop_update,
+    product_cursor=None,
 ) -> int:
     """Read CVE JSON documents from ``zip_path`` and store them in the vuln DB."""
 
@@ -154,6 +198,10 @@ def _ingest_zip_into_database(
         mitre_rows: List[Tuple] = []
         reference_rows: List[Tuple] = []
         cpe_rows: List[Tuple] = []
+        product_rows: List[Tuple] = []
+        product_affect_rows: List[Tuple] = []
+        unique_product_slugs: Set[str] = set()
+        total_product_affects = 0
         processed = 0
 
         with zipfile.ZipFile(zip_path, mode="r") as archive:
@@ -182,31 +230,195 @@ def _ingest_zip_into_database(
                 if not parsed:
                     continue
 
-                row, refs, cpes = parsed
+                row, refs, cpes, prod_rows, prod_affects = parsed
                 mitre_rows.append(row)
                 reference_rows.extend(refs)
                 cpe_rows.extend(cpes)
+                if product_cursor is not None:
+                    product_rows.extend(prod_rows)
+                    unique_product_slugs.update(row[0] for row in prod_rows)
+                product_affect_rows.extend(prod_affects)
+                total_product_affects += len(prod_affects)
                 processed += 1
 
                 if processed % 5000 == 0:
                     LOGGER.info("Processed %d MITRE CVE records", processed)
 
                 if len(mitre_rows) >= batch_size:
-                    _flush_batches(cursor, mitre_rows, reference_rows, cpe_rows)
+                    _flush_batches(
+                        cursor, mitre_rows, reference_rows, cpe_rows, product_affect_rows
+                    )
                     conn.commit()
+                    if product_cursor is not None:
+                        _flush_product_batches(product_cursor, product_rows, product_affect_rows)
                     mitre_rows.clear()
                     reference_rows.clear()
                     cpe_rows.clear()
+                    product_affect_rows.clear()
+                    if product_cursor is not None:
+                        product_rows.clear()
 
-        if mitre_rows or reference_rows or cpe_rows:
-            _flush_batches(cursor, mitre_rows, reference_rows, cpe_rows)
+        if mitre_rows or reference_rows or cpe_rows or product_affect_rows:
+            _flush_batches(
+                cursor,
+                mitre_rows,
+                reference_rows,
+                cpe_rows,
+                product_affect_rows,
+            )
             conn.commit()
+        if product_cursor is not None and (product_rows or product_affect_rows):
+            _flush_product_batches(product_cursor, product_rows, product_affect_rows)
+            product_rows.clear()
+            product_affect_rows.clear()
+
+        if product_cursor is not None:
+            LOGGER.info(
+                "MITRE ingestion processed %d unique products and %d product impact entries",
+                len(unique_product_slugs),
+                total_product_affects,
+            )
 
         return processed
 
     finally:
         cursor.close()
         conn.close()
+
+
+def refresh_products_from_vulndb(
+    productdb_config: dict,
+    vulndb_config: dict,
+    batch_size: int = 2000,
+) -> Tuple[int, int]:
+    """Repopulate MITRE product tables from existing vulnerability data."""
+
+    if not productdb_config:
+        raise ValueError("Product database configuration is required for MITRE refresh")
+
+    product_conn = get_database_connection(productdb_config, sqlite_timeout=SQLITE_TIMEOUT)
+    product_cursor = product_conn.cursor()
+
+    vulndb_conn = get_database_connection(vulndb_config, sqlite_timeout=SQLITE_TIMEOUT)
+    vulndb_cursor = vulndb_conn.cursor()
+
+    try:
+        _initialize_product_database(product_cursor)
+        _clear_product_database(product_cursor)
+        product_conn.commit()
+
+        try:
+            vulndb_cursor.execute(
+                f"""
+                SELECT
+                    product_slug,
+                    cve_id,
+                    vendor,
+                    product,
+                    normalized_vendor,
+                    normalized_product,
+                    normalized_vendor_product,
+                    default_status,
+                    status,
+                    version,
+                    version_type,
+                    less_than,
+                    less_than_or_equal,
+                    greater_than,
+                    greater_than_or_equal,
+                    raw_version_entry
+                FROM {MITRE_PRODUCT_VULN_TABLE}
+                ORDER BY product_slug, cve_id
+                """
+            )
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            raise RuntimeError(
+                "MITRE product data not found in vulnerability database"
+            ) from exc
+
+        unique_slugs: Set[str] = set()
+        total_affects = 0
+
+        while True:
+            rows = vulndb_cursor.fetchmany(batch_size)
+            if not rows:
+                break
+
+            product_rows: List[Tuple] = []
+            product_affect_rows: List[Tuple] = []
+
+            for row in rows:
+                (
+                    product_slug,
+                    cve_id,
+                    vendor,
+                    product,
+                    normalized_vendor,
+                    normalized_product,
+                    normalized_vendor_product,
+                    default_status,
+                    status,
+                    version,
+                    version_type,
+                    less_than,
+                    less_than_or_equal,
+                    greater_than,
+                    greater_than_or_equal,
+                    raw_version_entry,
+                ) = row
+
+                if product_slug not in unique_slugs:
+                    product_rows.append(
+                        (
+                            product_slug,
+                            vendor,
+                            product,
+                            normalized_vendor,
+                            normalized_product,
+                            normalized_vendor_product,
+                        )
+                    )
+                    unique_slugs.add(product_slug)
+
+                product_affect_rows.append(
+                    (
+                        product_slug,
+                        cve_id,
+                        vendor,
+                        product,
+                        normalized_vendor,
+                        normalized_product,
+                        normalized_vendor_product,
+                        default_status,
+                        status,
+                        version,
+                        version_type,
+                        less_than,
+                        less_than_or_equal,
+                        greater_than,
+                        greater_than_or_equal,
+                        raw_version_entry,
+                    )
+                )
+                total_affects += 1
+
+            if product_rows or product_affect_rows:
+                _flush_product_batches(product_cursor, product_rows, product_affect_rows)
+                product_conn.commit()
+
+        LOGGER.info(
+            "MITRE product refresh populated %d unique products and %d product impact entries",
+            len(unique_slugs),
+            total_affects,
+        )
+
+        return len(unique_slugs), total_affects
+
+    finally:
+        vulndb_cursor.close()
+        vulndb_conn.close()
+        product_cursor.close()
+        product_conn.close()
 
 
 def _initialize_database(cursor) -> None:
@@ -272,6 +484,40 @@ def _initialize_database(cursor) -> None:
     )
 
     cursor.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS {MITRE_PRODUCT_VULN_TABLE} (
+            product_slug TEXT NOT NULL,
+            cve_id TEXT NOT NULL,
+            vendor TEXT,
+            product TEXT,
+            normalized_vendor TEXT,
+            normalized_product TEXT,
+            normalized_vendor_product TEXT,
+            default_status TEXT,
+            status TEXT,
+            version TEXT,
+            version_type TEXT,
+            less_than TEXT,
+            less_than_or_equal TEXT,
+            greater_than TEXT,
+            greater_than_or_equal TEXT,
+            raw_version_entry TEXT,
+            PRIMARY KEY (
+                product_slug,
+                cve_id,
+                status,
+                version,
+                version_type,
+                less_than,
+                less_than_or_equal,
+                greater_than,
+                greater_than_or_equal
+            )
+        );
+        """
+    )
+
+    cursor.execute(
         """
         CREATE INDEX IF NOT EXISTS idx_mitre_cve_id ON mitre(cve_id);
         """
@@ -286,6 +532,18 @@ def _initialize_database(cursor) -> None:
         CREATE INDEX IF NOT EXISTS idx_mitre_cpe ON mitre_cpe(cpe);
         """
     )
+    cursor.execute(
+        f"""
+        CREATE INDEX IF NOT EXISTS idx_mitre_product_vuln_slug
+        ON {MITRE_PRODUCT_VULN_TABLE}(product_slug);
+        """
+    )
+    cursor.execute(
+        f"""
+        CREATE INDEX IF NOT EXISTS idx_mitre_product_vuln_cve
+        ON {MITRE_PRODUCT_VULN_TABLE}(cve_id);
+        """
+    )
 
 
 def _clear_existing_data(cursor) -> None:
@@ -293,6 +551,7 @@ def _clear_existing_data(cursor) -> None:
 
     cursor.execute("DELETE FROM mitre_reference;")
     cursor.execute("DELETE FROM mitre_cpe;")
+    cursor.execute(f"DELETE FROM {MITRE_PRODUCT_VULN_TABLE};")
     cursor.execute("DELETE FROM mitre;")
 
 
@@ -301,6 +560,7 @@ def _flush_batches(
     mitre_rows: Iterable[Tuple],
     reference_rows: Iterable[Tuple],
     cpe_rows: Iterable[Tuple],
+    product_affect_rows: Iterable[Tuple],
 ) -> None:
     """Write accumulated rows to the database in a single transaction."""
 
@@ -356,6 +616,149 @@ def _flush_batches(
             cpe_rows,
         )
 
+    if product_affect_rows:
+        cursor.executemany(
+            f"""
+            INSERT OR REPLACE INTO {MITRE_PRODUCT_VULN_TABLE} (
+                product_slug,
+                cve_id,
+                vendor,
+                product,
+                normalized_vendor,
+                normalized_product,
+                normalized_vendor_product,
+                default_status,
+                status,
+                version,
+                version_type,
+                less_than,
+                less_than_or_equal,
+                greater_than,
+                greater_than_or_equal,
+                raw_version_entry
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            product_affect_rows,
+        )
+
+
+def _initialize_product_database(cursor) -> None:
+    cursor.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS {PRODUCTS_TABLE} (
+            product_slug TEXT PRIMARY KEY,
+            vendor TEXT,
+            product TEXT,
+            normalized_vendor TEXT,
+            normalized_product TEXT,
+            normalized_vendor_product TEXT
+        );
+        """
+    )
+
+    cursor.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS {PRODUCT_AFFECTS_TABLE} (
+            product_slug TEXT NOT NULL,
+            cve_id TEXT NOT NULL,
+            vendor TEXT,
+            product TEXT,
+            normalized_vendor TEXT,
+            normalized_product TEXT,
+            normalized_vendor_product TEXT,
+            default_status TEXT,
+            status TEXT,
+            version TEXT,
+            version_type TEXT,
+            less_than TEXT,
+            less_than_or_equal TEXT,
+            greater_than TEXT,
+            greater_than_or_equal TEXT,
+            raw_version_entry TEXT,
+            PRIMARY KEY (
+                product_slug,
+                cve_id,
+                status,
+                version,
+                version_type,
+                less_than,
+                less_than_or_equal,
+                greater_than,
+                greater_than_or_equal
+            )
+        );
+        """
+    )
+
+    cursor.execute(
+        f"""
+        CREATE INDEX IF NOT EXISTS idx_mitre_products_normalized
+        ON {PRODUCTS_TABLE}(normalized_vendor_product);
+        """
+    )
+    cursor.execute(
+        f"""
+        CREATE INDEX IF NOT EXISTS idx_mitre_product_affects_slug
+        ON {PRODUCT_AFFECTS_TABLE}(product_slug);
+        """
+    )
+    cursor.execute(
+        f"""
+        CREATE INDEX IF NOT EXISTS idx_mitre_product_affects_cve
+        ON {PRODUCT_AFFECTS_TABLE}(cve_id);
+        """
+    )
+
+
+def _clear_product_database(cursor) -> None:
+    cursor.execute(f"DELETE FROM {PRODUCT_AFFECTS_TABLE};")
+    cursor.execute(f"DELETE FROM {PRODUCTS_TABLE};")
+
+
+def _flush_product_batches(
+    cursor,
+    product_rows: Iterable[Tuple],
+    product_affect_rows: Iterable[Tuple],
+) -> None:
+    if product_rows:
+        cursor.executemany(
+            f"""
+            INSERT OR IGNORE INTO {PRODUCTS_TABLE} (
+                product_slug,
+                vendor,
+                product,
+                normalized_vendor,
+                normalized_product,
+                normalized_vendor_product
+            ) VALUES (?, ?, ?, ?, ?, ?);
+            """,
+            product_rows,
+        )
+
+    if product_affect_rows:
+        cursor.executemany(
+            f"""
+            INSERT OR REPLACE INTO {PRODUCT_AFFECTS_TABLE} (
+                product_slug,
+                cve_id,
+                vendor,
+                product,
+                normalized_vendor,
+                normalized_product,
+                normalized_vendor_product,
+                default_status,
+                status,
+                version,
+                version_type,
+                less_than,
+                less_than_or_equal,
+                greater_than,
+                greater_than_or_equal,
+                raw_version_entry
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            product_affect_rows,
+        )
 
 # ---------------------------------------------------------------------------
 # Record transformation helpers
@@ -365,7 +768,7 @@ def _flush_batches(
 def _transform_record(
     record: Dict,
     start_year: int,
-) -> Optional[Tuple[Tuple, List[Tuple], List[Tuple]]]:
+) -> Optional[Tuple[Tuple, List[Tuple], List[Tuple], List[Tuple], List[Tuple]]]:
     """Convert a CVE JSON record into database-ready row tuples."""
 
     if not isinstance(record, dict):
@@ -418,8 +821,9 @@ def _transform_record(
 
     references = _extract_references(cve_id, cna.get("references", []))
     cpe_rows = _extract_cpe_rows(cve_id, containers.get("adp", []))
+    product_rows, product_affect_rows = _extract_product_data(cve_id, cna.get("affected", []))
 
-    return mitre_row, references, cpe_rows
+    return mitre_row, references, cpe_rows, product_rows, product_affect_rows
 
 
 def _extract_description(descriptions: List[Dict]) -> Tuple[str, str]:
@@ -540,3 +944,82 @@ def _safe_float(value: Optional[float]) -> Optional[float]:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _extract_product_data(
+    cve_id: str,
+    affected_entries: List[Dict],
+) -> Tuple[List[Tuple], List[Tuple]]:
+    product_rows: List[Tuple] = []
+    affect_rows: List[Tuple] = []
+
+    for affected in affected_entries or []:
+        vendor = affected.get("vendor", "") or ""
+        product = affected.get("product", "") or ""
+        if not vendor and not product:
+            continue
+
+        slug = _make_product_slug(vendor, product)
+        normalized_vendor = _normalize_text(vendor)
+        normalized_product = _normalize_text(product)
+        normalized_vendor_product = _normalize_text(f"{vendor} {product}")
+
+        product_rows.append(
+            (
+                slug,
+                vendor,
+                product,
+                normalized_vendor,
+                normalized_product,
+                normalized_vendor_product,
+            )
+        )
+
+        default_status = affected.get("defaultStatus", "") or ""
+        versions = affected.get("versions") or []
+
+        if versions:
+            for version in versions:
+                affect_rows.append(
+                    (
+                        slug,
+                        cve_id,
+                        vendor,
+                        product,
+                        normalized_vendor,
+                        normalized_product,
+                        normalized_vendor_product,
+                        default_status,
+                        version.get("status", "") or "",
+                        version.get("version", "") or "",
+                        version.get("versionType", "") or "",
+                        version.get("lessThan", "") or "",
+                        version.get("lessThanOrEqual", "") or "",
+                        version.get("greaterThan", "") or "",
+                        version.get("greaterThanOrEqual", "") or "",
+                        json.dumps(version, ensure_ascii=False) if version else "",
+                    )
+                )
+        else:
+            affect_rows.append(
+                (
+                    slug,
+                    cve_id,
+                    vendor,
+                    product,
+                    normalized_vendor,
+                    normalized_product,
+                    normalized_vendor_product,
+                    default_status,
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                )
+            )
+
+    return product_rows, affect_rows

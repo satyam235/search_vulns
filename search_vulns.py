@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import threading
+from typing import Optional, Set
 
 from modules.cpe_search.cpe_search.cpe_search import cpe_matches_query
 from modules.utils import get_database_connection
@@ -23,6 +24,7 @@ LOAD_MODULES_MUTEX = threading.Lock()
 VERSION_FILE = os.path.join(PROJECT_DIR, "version.txt")
 DEDUP_LINEBREAKS_RE_1 = re.compile(r"(\r\n)+")
 DEDUP_LINEBREAKS_RE_2 = re.compile(r"\n+")
+CONFIG_MODULE_WHITELIST: Optional[Set[str]] = None
 
 # define ANSI color escape sequences
 # Taken from: http://www.lihaoyi.com/post/BuildyourownCommandLinewithANSIescapecodes.html
@@ -83,7 +85,35 @@ def _load_config(config_file=DEFAULT_CONFIG_FILE):
                         config[db][key] = val
                     break
 
+    _apply_module_whitelist(config)
+
     return config
+
+
+def _apply_module_whitelist(config: dict) -> None:
+    """Restrict enabled modules based on configuration."""
+
+    global CONFIG_MODULE_WHITELIST, MODULES
+
+    enabled_modules = []
+    for module_id, module_cfg in config.get("MODULES", {}).items():
+        if module_cfg.get("ENABLED", True):
+            enabled_modules.append(module_id)
+
+    CONFIG_MODULE_WHITELIST = set(enabled_modules)
+
+    if enabled_modules:
+        os.environ["SEARCH_VULNS_MODULE_WHITELIST"] = ",".join(sorted(CONFIG_MODULE_WHITELIST))
+    else:
+        os.environ.pop("SEARCH_VULNS_MODULE_WHITELIST", None)
+
+    if MODULES is not None:
+        if CONFIG_MODULE_WHITELIST:
+            MODULES = {
+                mid: module for mid, module in MODULES.items() if mid in CONFIG_MODULE_WHITELIST
+            }
+        else:
+            MODULES = {}
 
 
 def merge_module_vulns(all_module_vulns, modules_data_preference):
@@ -457,26 +487,26 @@ def check_and_try_sv_rerun_with_created_cpes(
     for pids in sv_result["product_ids"].values():
         all_product_ids += pids
 
+    cpe_product_ids = sv_result["product_ids"].get("cpe", [])
+
     is_good_result = True
     if not sv_result["vulns"]:
         if not all_product_ids:
             is_good_result = False
-        else:
+        elif cpe_product_ids:
             # small sanity check on retrieved CPE
-            check_str = sv_result["product_ids"]["cpe"][0][8:]
+            check_str = cpe_product_ids[0][8:]
             if any(char.isdigit() for char in query) and not any(
                 char.isdigit() for char in check_str
             ):
                 is_good_result = False
 
     # if a good product ID couldn't be found, use a created one if configured and appropriate
-    if (
-        not is_good_result
-        and sv_result["pot_product_ids"].get("cpe", [])
-        and use_created_product_ids
-    ):
+    pot_cpe_ids = sv_result["pot_product_ids"].get("cpe", [])
+
+    if not is_good_result and pot_cpe_ids and use_created_product_ids:
         created_cpe = None
-        for pot_cpe in sv_result["pot_product_ids"]["cpe"]:
+        for pot_cpe in pot_cpe_ids:
             if cpe_matches_query(pot_cpe[0], query):
                 created_cpe = pot_cpe[0]
                 is_good_result = True
@@ -523,6 +553,11 @@ def parse_args():
         "--full-update",
         action="store_true",
         help="Fully (re)build the local vulnerability and software database",
+    )
+    parser.add_argument(
+        "--refresh-mitre-products",
+        action="store_true",
+        help="Rebuild only the MITRE product tables using existing CVE data",
     )
     parser.add_argument(
         "-a",
@@ -587,7 +622,13 @@ def parse_args():
     )
 
     args = parser.parse_args()
-    if not args.update and not args.queries and not args.full_update and not args.version:
+    if (
+        not args.update
+        and not args.queries
+        and not args.full_update
+        and not args.refresh_mitre_products
+        and not args.version
+    ):
         parser.print_help()
     return args
 
@@ -614,6 +655,21 @@ def main():
             print(json.dumps(artifacts))
         if not success:
             sys.exit(1)
+    elif args.refresh_mitre_products == True:
+        from modules.mitre.build import refresh_products_from_vulndb
+
+        config = _load_config(args.config)
+        product_total, affect_total = refresh_products_from_vulndb(
+            config["PRODUCT_DATABASE"],
+            config["VULN_DATABASE"],
+        )
+        print(
+            "MITRE product refresh completed: {} products, {} product affects".format(
+                product_total,
+                affect_total,
+            )
+        )
+        return
     elif args.version == True:
         with open(VERSION_FILE) as f:
             print(f.read())
@@ -630,13 +686,11 @@ def main():
         # Prepare arguments and search for vulnerabilities
         query = query.strip()
 
-        if args.cpe_search_threshold:
-            config["MODULES"]["cpe_search.search_vulns_cpe_search"][
-                "CPE_SEARCH_THRESHOLD"
-            ] = args.cpe_search_threshold
-        config["MODULES"]["cpe_search.search_vulns_cpe_search"][
-            "CPE_SEARCH_COUNT"
-        ] = 1  # limit for CLI usage
+        cpe_module_config = config["MODULES"].get("cpe_search.search_vulns_cpe_search")
+        if cpe_module_config is not None:
+            if args.cpe_search_threshold:
+                cpe_module_config["CPE_SEARCH_THRESHOLD"] = args.cpe_search_threshold
+            cpe_module_config["CPE_SEARCH_COUNT"] = 1  # limit for CLI usage
 
         if args.format.lower() == "txt":
             if not args.output:

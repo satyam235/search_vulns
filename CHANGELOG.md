@@ -5,9 +5,12 @@ This file keeps track of all notable changes between the different versions of s
 ### Added
 - Integrated MITRE CVE List (cvelistV5) as a first-class module, including data ingestion, CPE matching, and search results.
 - Added a unified update runner script and GitHub Actions workflow so MITRE-inclusive updates can run locally or in CI without extra configuration.
+- MITRE ingestion now populates its own product catalog, enabling vendor/product searches even when no CPE strings are available.
+- Introduced a standalone CLI flag to rebuild the MITRE product catalog from existing CVE data without running a full update.
 
 ### Changed
 - Default vulnerability resolution now queries MITRE data before NVD and VulnCheck, surfacing newly published CVEs without extra configuration.
+- Re-enabled the legacy module stack (NVD, VulnCheck, exploits, EPSS, etc.) in the default configuration so searches and updates query every database alongside MITRE.
 
 
 ## v0.7.3 - 2025-09-17

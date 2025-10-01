@@ -72,6 +72,16 @@ python scripts/run_database_update.py --mode full --include-artifacts
 
 Any extra CLI flags supported by `search_vulns.py` can be appended after a `--` separator, for example `python scripts/run_database_update.py --mode full -- --config config_mariadb.json`.
 
+The MITRE importer now seeds the software catalog directly from the CVE `affected` records. That means product lookups work even when no CPE string exists yet—queries such as `"Vimesoft Corporate Messaging Platform"` resolve purely against MITRE’s data.
+
+If you have recently run a database update but only need to rebuild the MITRE product catalog, you can skip the full ingestion and execute:
+
+```bash
+python search_vulns.py --refresh-mitre-products --config config_mitre_only.json
+```
+
+The command replays the product metadata from `mitre_product_vuln` into `resources/productdb.db3` without downloading fresh CVE data.
+
 ### GitHub Actions workflow
 The repository includes a `Database Updates` workflow that mirrors the commands above and is safe to run without extra configuration. Launch it from the **Actions** tab using the *Run workflow* button. You can choose between the `update` and `full` modes and decide whether to capture the artifact list (available in full mode only). The workflow uploads the refreshed `resources/productdb.db3`, `resources/vulndb.db3`, the MITRE source archive, and the module logs as workflow artifacts so that they can be downloaded after the run completes.
 
@@ -91,6 +101,8 @@ options:
   -u, --update          Download the latest version of the the local vulnerability and software
                         database
   --full-update         Fully (re)build the local vulnerability and software database
+  --refresh-mitre-products
+                        Rebuild only the MITRE product tables using existing CVE data
   -a, --artifacts       Print JSON list of artifacts created during full update
   -f {json,txt}, --format {json,txt}
                         Output format, either 'txt' or 'json' (default: 'txt')

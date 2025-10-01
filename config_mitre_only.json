@@ -19,11 +19,6 @@
         "DATABASE_NAME": "resources/search_vulns_api.db3"
     },
     "MODULES": {
-        "cpe_search.search_vulns_cpe_search": {
-            "NVD_API_KEY": "",
-            "CPE_SEARCH_COUNT": 10,
-            "CPE_SEARCH_THRESHOLD": 0.72
-        },
         "mitre.search_vulns_mitre": {
             "API_BASE_URL": "https://cveawg.mitre.org/api/cves",
             "CVELIST_ZIP_URL": "https://github.com/CVEProject/cvelistV5/archive/refs/heads/main.zip",

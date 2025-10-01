@@ -21,27 +21,52 @@
     "MODULES": {
         "cpe_search.search_vulns_cpe_search": {
             "NVD_API_KEY": "",
-            "CPE_SEARCH_COUNT": 10,
+            "CPE_SEARCH_COUNT": 5,
             "CPE_SEARCH_THRESHOLD": 0.72
         },
         "nvd.search_vulns_nvd": {
             "NVD_API_KEY": ""
         },
+        "vulncheck.search_vulns_nvdpp": {
+            "VULNCHECK_API_KEY": ""
+        },
         "mitre.search_vulns_mitre": {
             "API_BASE_URL": "https://cveawg.mitre.org/api/cves",
+            "CVELIST_ZIP_URL": "https://github.com/CVEProject/cvelistV5/archive/refs/heads/main.zip",
             "PAGE_SIZE": 2000,
             "REQUESTS_PER_MINUTE": 25,
             "API_KEY": "",
             "START_YEAR": 1999,
             "BATCH_SAVE_SIZE": 1000
         },
-        "vulncheck.search_vulns_nvdpp": {
-            "VULNCHECK_API_KEY": ""
-        }
+        "exploit_db.search_vulns_edb": {},
+        "poc_in_github.search_vulns_poc_in_github": {},
+        "ghsa.search_vulns_ghsa": {},
+        "msf_exploits.search_vulns_msf_exploits": {},
+        "epss.search_vulns_epss": {},
+        "end_of_life_date.search_vulns_eold": {},
+        "linux_distro_backpatches.debian.search_vulns_debian": {}
     },
     "MODULES_DATA_PREFERENCE": [
         "mitre.search_vulns_mitre",
         "nvd.search_vulns_nvd",
-        "vulncheck.search_vulns_nvdpp"
+        "vulncheck.search_vulns_nvdpp",
+        "ghsa.search_vulns_ghsa",
+        "exploit_db.search_vulns_edb",
+        "poc_in_github.search_vulns_poc_in_github",
+        "msf_exploits.search_vulns_msf_exploits"
+    ],
+    "FULL_UPDATE_MODULES": [
+        "cpe_search.search_vulns_cpe_search",
+        "nvd.search_vulns_nvd",
+        "vulncheck.search_vulns_nvdpp",
+        "mitre.search_vulns_mitre",
+        "exploit_db.search_vulns_edb",
+        "poc_in_github.search_vulns_poc_in_github",
+        "ghsa.search_vulns_ghsa",
+        "msf_exploits.search_vulns_msf_exploits",
+        "epss.search_vulns_epss",
+        "end_of_life_date.search_vulns_eold",
+        "linux_distro_backpatches.debian.search_vulns_debian"
     ]
 }
